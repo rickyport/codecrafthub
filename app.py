@@ -1,149 +1,153 @@
-from flask import Flask, jsonify, request, abort
+from flask import Flask, jsonify, request
 import json
 import os
 from datetime import datetime
 
 app = Flask(__name__)
 
-# File where courses will be stored
+# Configuration
 DATA_FILE = 'courses.json'
 
-# Allowed status values for a course
-ALLOWED_STATUSES = {"Not Started", "In Progress", "Completed"}
-
-
+# Helper function to load courses from JSON file
 def load_courses():
-    """
-    Load courses from the JSON file.
-    If file doesn't exist, create it with an empty list.
-    """
     if not os.path.exists(DATA_FILE):
-        # Create the file with an empty list
-        try:
-            with open(DATA_FILE, 'w') as f:
-                json.dump([], f)
-        except IOError:
-            abort(500, description="Failed to create data file.")
+        with open(DATA_FILE, 'w') as f:
+            json.dump([], f)
         return []
-
+    
     try:
         with open(DATA_FILE, 'r') as f:
             return json.load(f)
-    except (IOError, json.JSONDecodeError):
-        abort(500, description="Failed to read data file or file is corrupted.")
+    except json.JSONDecodeError:
+        return []
 
-
+# Helper function to save courses to JSON file
 def save_courses(courses):
-    """
-    Save the list of courses to the JSON file.
-    """
     try:
         with open(DATA_FILE, 'w') as f:
             json.dump(courses, f, indent=2)
-    except IOError:
-        abort(500, description="Failed to write data file.")
+        return True
+    except Exception as e:
+        return False
 
-
+# Get next available ID
 def get_next_id(courses):
-    """
-    Generate the next course ID (auto-increment).
-    """
     if not courses:
         return 1
     return max(course['id'] for course in courses) + 1
 
-
-def validate_date(date_text):
-    """
-    Validate the target_date format (YYYY-MM-DD).
-    """
-    try:
-        datetime.strptime(date_text, '%Y-%m-%d')
-        return True
-    except ValueError:
-        return False
-
-
-def validate_course_data(data, require_all_fields=True):
-    """
-    Validate incoming course data.
-    If require_all_fields=True, all fields must be present.
-    Otherwise, partial updates are allowed.
-    """
-    required_fields = ['name', 'description', 'target_date', 'status']
-
-    # Check required fields presence
-    if require_all_fields:
-        missing = [field for field in required_fields if field not in data]
-        if missing:
-            abort(400, description=f"Missing required fields: {', '.join(missing)}")
-
-    # Validate status if present
-    if 'status' in data and data['status'] not in ALLOWED_STATUSES:
-        abort(400, description=f"Invalid status value. Allowed: {', '.join(ALLOWED_STATUSES)}")
-
-    # Validate target_date if present
-    if 'target_date' in data and not validate_date(data['target_date']):
-        abort(400, description="Invalid target_date format. Use YYYY-MM-DD.")
-
-
-@app.route('/api/courses', methods=['POST'])
-def create_course():
-    """
-    Create a new course.
-    Expects JSON with name, description, target_date, and status.
-    """
-    if not request.is_json:
-        abort(400, description="Request body must be JSON.")
-
-    data = request.get_json()
-    validate_course_data(data, require_all_fields=True)
-
+# GET all courses
+@app.route('/api/courses', methods=['GET'])
+def get_all_courses():
     courses = load_courses()
+    return jsonify({
+        'success': True,
+        'count': len(courses),
+        'courses': courses
+    }), 200
 
+# GET specific course
+@app.route('/api/courses/<int:course_id>', methods=['GET'])
+def get_course(course_id):
+    courses = load_courses()
+    course = next((c for c in courses if c['id'] == course_id), None)
+    
+    if course:
+        return jsonify({'success': True, 'course': course}), 200
+    return jsonify({'success': False, 'error': 'Course not found'}), 404
+
+# POST new course
+@app.route('/api/courses', methods=['POST'])
+def add_course():
+    data = request.get_json()
+    
+    # Validate required fields
+    required_fields = ['name', 'description', 'target_date', 'status']
+    for field in required_fields:
+        if field not in data:
+            return jsonify({
+                'success': False,
+                'error': f'Missing required field: {field}'
+            }), 400
+    
+    # Validate status
+    valid_statuses = ['Not Started', 'In Progress', 'Completed']
+    if data['status'] not in valid_statuses:
+        return jsonify({
+            'success': False,
+            'error': f'Status must be one of: {", ".join(valid_statuses)}'
+        }), 400
+    
+    courses = load_courses()
+    
     new_course = {
         'id': get_next_id(courses),
         'name': data['name'],
         'description': data['description'],
         'target_date': data['target_date'],
         'status': data['status'],
-        'created_at': datetime.utcnow().isoformat() + 'Z'  # ISO 8601 format in UTC
+        'created_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     }
-
+    
     courses.append(new_course)
     save_courses(courses)
+    
+    return jsonify({
+        'success': True,
+        'message': 'Course added successfully',
+        'course': new_course
+    }), 201
 
-    return jsonify(new_course), 201  # 201 Created
-
-
-@app.route('/api/courses', methods=['GET'])
-def get_courses():
-    """
-    Get a list of all courses.
-    """
-    courses = load_courses()
-    return jsonify(courses)
-
-
-@app.route('/api/courses/<int:course_id>', methods=['GET'])
-def get_course(course_id):
-    """
-    Get details of a specific course by ID.
-    """
-    courses = load_courses()
-    course = next((c for c in courses if c['id'] == course_id), None)
-    if course is None:
-        abort(404, description="Course not found.")
-    return jsonify(course)
-
-
+# PUT update course
 @app.route('/api/courses/<int:course_id>', methods=['PUT'])
 def update_course(course_id):
-    """
-    Update an existing course by ID.
-    Accepts partial or full course data in JSON.
-    """
-    if not request.is_json:
-        abort(400, description="Request body must be JSON.")
+    data = request.get_json()
+    courses = load_courses()
+    
+    course_index = next((i for i, c in enumerate(courses) if c['id'] == course_id), None)
+    
+    if course_index is None:
+        return jsonify({'success': False, 'error': 'Course not found'}), 404
+    
+    # Update fields if provided
+    course = courses[course_index]
+    if 'name' in data:
+        course['name'] = data['name']
+    if 'description' in data:
+        course['description'] = data['description']
+    if 'target_date' in data:
+        course['target_date'] = data['target_date']
+    if 'status' in data:
+        course['status'] = data['status']
+    
+    save_courses(courses)
+    
+    return jsonify({
+        'success': True,
+        'message': 'Course updated successfully',
+        'course': course
+    }), 200
 
-    data = request.get_json
+# DELETE course
+@app.route('/api/courses/<int:course_id>', methods=['DELETE'])
+def delete_course(course_id):
+    courses = load_courses()
+    course_index = next((i for i, c in enumerate(courses) if c['id'] == course_id), None)
+    
+    if course_index is None:
+        return jsonify({'success': False, 'error': 'Course not found'}), 404
+    
+    deleted_course = courses.pop(course_index)
+    save_courses(courses)
+    
+    return jsonify({
+        'success': True,
+        'message': 'Course deleted successfully',
+        'deleted_course': deleted_course
+    }), 200
+
+if __name__ == '__main__':
+    print("CodeCraftHub API is starting...")
+    print(f"Data will be stored in: {os.path.abspath(DATA_FILE)}")
+    print("API will be available at: http://localhost:5000")
+    app.run(debug=True, host='0.0.0.0', port=5000)
